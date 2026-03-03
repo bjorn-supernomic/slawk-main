@@ -1,0 +1,148 @@
+name: qa-agent
+
+on:
+  workflow_dispatch:
+    inputs:
+      create_issues:
+        description: Create/update GitHub issues from QA failures
+        required: false
+        default: true
+        type: boolean
+      dispatch_developer_agents:
+        description: Queue developer-agent runs for newly detected QA issues
+        required: false
+        default: false
+        type: boolean
+      developer_agent_dry_run:
+        description: Dispatch developer-agent in dry-run mode
+        required: false
+        default: true
+        type: boolean
+      max_issues_to_dispatch:
+        description: Max qa-agent issues to queue for developer-agent
+        required: false
+        default: '3'
+        type: string
+      force_canary_failure:
+        description: Inject synthetic QA failure (for end-to-end pipeline validation)
+        required: false
+        default: false
+        type: boolean
+  schedule:
+    - cron: '0 */6 * * *'
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  qa:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    services:
+      postgres:
+        image: postgres:15
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: password
+          POSTGRES_DB: slackclone
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d slackclone"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 12
+
+    env:
+      CI: 'true'
+      BASE_URL: http://localhost:5173
+      DATABASE_URL: postgresql://postgres:password@localhost:5432/slackclone
+      JWT_SECRET: qa-agent-secret
+      QA_CREATE_ISSUES: ${{ inputs.create_issues || 'true' }}
+      QA_DISPATCH_DEVELOPER_AGENTS: ${{ inputs.dispatch_developer_agents || 'false' }}
+      DEV_AGENT_DRY_RUN: ${{ inputs.developer_agent_dry_run || 'true' }}
+      MAX_ISSUES_TO_DISPATCH: ${{ inputs.max_issues_to_dispatch || '3' }}
+      QA_FORCE_SYNTHETIC_FAILURE: ${{ inputs.force_canary_failure || 'false' }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Install backend dependencies
+        run: bun install --cwd backend
+
+      - name: Install frontend dependencies
+        run: bun install --cwd frontend
+
+      - name: Install Playwright Chromium
+        run: cd frontend && bunx playwright install --with-deps chromium
+
+      - name: Run Prisma migrations
+        run: cd backend && bun run db:migrate
+
+      - name: Run backend tests
+        id: backend_tests
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          cd backend
+          bun run test 2>&1 | tee test-output.log
+
+      - name: Run Playwright QA tests
+        id: playwright_tests
+        continue-on-error: true
+        run: >
+          cd frontend &&
+          bunx playwright test
+          --config=playwright.config.ts
+          --reporter=line,json=playwright-report/results.json
+
+      - name: Generate QA report and create GitHub issues
+        if: always()
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PLAYWRIGHT_RESULTS_PATH: frontend/playwright-report/results.json
+          QA_REPORT_PATH: frontend/playwright-report/qa-report.md
+          QA_ISSUE_SUMMARY_PATH: .github/qa-issue-summary.json
+          QA_RUN_URL: https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          QA_CREATE_ISSUES: ${{ env.QA_CREATE_ISSUES }}
+          QA_FORCE_SYNTHETIC_FAILURE: ${{ env.QA_FORCE_SYNTHETIC_FAILURE }}
+          BACKEND_STEP_OUTCOME: ${{ steps.backend_tests.outcome }}
+          PLAYWRIGHT_STEP_OUTCOME: ${{ steps.playwright_tests.outcome }}
+        run: bun .github/scripts/qa-open-issues.mjs
+
+      - name: Dispatch developer-agent workflows
+        if: always() && env.QA_DISPATCH_DEVELOPER_AGENTS == 'true'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DEV_AGENT_WORKFLOW_FILE: developer-agent.yml
+          DEV_AGENT_WORKFLOW_REF: ${{ github.ref_name }}
+          DEV_AGENT_DRY_RUN: ${{ env.DEV_AGENT_DRY_RUN }}
+          MAX_ISSUES_TO_DISPATCH: ${{ env.MAX_ISSUES_TO_DISPATCH }}
+        run: bun .github/scripts/qa-dispatch-developer-agents.mjs
+
+      - name: Upload QA artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: qa-agent-artifacts-${{ github.run_number }}
+          path: |
+            .github/qa-issue-summary.json
+            backend/test-output.log
+            frontend/playwright-report
+            frontend/test-results
+          if-no-files-found: ignore
+
+      - name: Fail workflow if tests failed
+        if: always()
+        run: |
+          if [[ "${{ steps.backend_tests.outcome }}" == "failure" || "${{ steps.playwright_tests.outcome }}" == "failure" ]]; then
+            echo "One or more QA checks failed."
+            exit 1
+          fi

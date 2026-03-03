@@ -1,0 +1,74 @@
+name: developer-agent
+
+on:
+  workflow_dispatch:
+    inputs:
+      issue_number:
+        description: GitHub issue number to process
+        required: true
+        type: string
+      dry_run:
+        description: If true, validates workflow orchestration without attempting code changes
+        required: false
+        default: 'true'
+        type: choice
+        options:
+          - 'true'
+          - 'false'
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  process-issue:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Mark issue in-progress
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ISSUE_NUMBER: ${{ inputs.issue_number }}
+        run: |
+          gh issue edit "$ISSUE_NUMBER" -R "$GITHUB_REPOSITORY" --add-label "dev-agent:in-progress" --remove-label "dev-agent:queued"
+          gh issue comment "$ISSUE_NUMBER" -R "$GITHUB_REPOSITORY" --body "Developer agent started processing this issue. Dry run: \`${{ inputs.dry_run }}\`."
+
+      - name: Dry-run completion
+        if: ${{ inputs.dry_run == 'true' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ISSUE_NUMBER: ${{ inputs.issue_number }}
+        run: |
+          gh issue comment "$ISSUE_NUMBER" -R "$GITHUB_REPOSITORY" --body "Developer agent dry-run completed. Next step for live mode: attach your coding agent command/toolchain and switch dry_run=false."
+          gh issue edit "$ISSUE_NUMBER" -R "$GITHUB_REPOSITORY" --add-label "dev-agent:done" --remove-label "dev-agent:in-progress"
+
+      - name: Run live developer agent command
+        if: ${{ inputs.dry_run != 'true' }}
+        id: live_agent
+        continue-on-error: true
+        env:
+          DEV_AGENT_COMMAND: ${{ secrets.DEV_AGENT_COMMAND }}
+          ISSUE_NUMBER: ${{ inputs.issue_number }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: bash .github/scripts/developer-agent-live.sh
+
+      - name: Mark live mode success
+        if: ${{ inputs.dry_run != 'true' && steps.live_agent.outcome == 'success' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ISSUE_NUMBER: ${{ inputs.issue_number }}
+        run: |
+          gh issue comment "$ISSUE_NUMBER" -R "$GITHUB_REPOSITORY" --body "Developer agent live run completed successfully."
+          gh issue edit "$ISSUE_NUMBER" -R "$GITHUB_REPOSITORY" --add-label "dev-agent:done" --remove-label "dev-agent:in-progress" --remove-label "dev-agent:blocked"
+
+      - name: Mark live mode blocked
+        if: ${{ inputs.dry_run != 'true' && steps.live_agent.outcome != 'success' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ISSUE_NUMBER: ${{ inputs.issue_number }}
+        run: |
+          gh issue comment "$ISSUE_NUMBER" -R "$GITHUB_REPOSITORY" --body "Developer agent live run failed or is not configured. Marking this issue as blocked."
+          gh issue edit "$ISSUE_NUMBER" -R "$GITHUB_REPOSITORY" --add-label "dev-agent:blocked" --remove-label "dev-agent:in-progress"

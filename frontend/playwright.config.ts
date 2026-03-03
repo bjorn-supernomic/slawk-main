@@ -1,5 +1,10 @@
 import { defineConfig, devices } from '@playwright/test';
 
+const baseUrl = process.env.BASE_URL || 'http://localhost:5173';
+const frontendPort = parseInt(new URL(baseUrl).port || '5173', 10);
+const backendServerCommand = process.env.PW_BACKEND_COMMAND || 'bun run dev';
+const frontendServerCommand = process.env.PW_FRONTEND_COMMAND || 'bun run dev';
+
 export default defineConfig({
   testDir: './tests',
   globalSetup: './tests/global-setup.ts',
@@ -11,7 +16,7 @@ export default defineConfig({
   timeout: 30_000,
 
   use: {
-    baseURL: process.env.BASE_URL || 'http://localhost:5173',
+    baseURL: baseUrl,
     screenshot: 'only-on-failure',
     trace: 'on-first-retry',
   },
@@ -25,15 +30,15 @@ export default defineConfig({
 
   webServer: [
     {
-      command: 'npm run dev',
+      command: backendServerCommand,
       cwd: '../backend',
       port: 3000,
       reuseExistingServer: !process.env.CI,
       timeout: 15_000,
     },
     {
-      command: 'npm run dev',
-      port: parseInt(new URL(process.env.BASE_URL || 'http://localhost:5173').port || '5173'),
+      command: frontendServerCommand,
+      port: frontendPort,
       reuseExistingServer: !process.env.CI,
       timeout: 15_000,
     },

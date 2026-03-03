@@ -6,5 +6,6 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 export default function globalSetup() {
   const backendDir = path.resolve(__dirname, '../../backend');
-  execSync('npx tsx prisma/seed.ts', { cwd: backendDir, stdio: 'inherit' });
+  const seedCommand = process.env.PW_BACKEND_SEED_COMMAND || 'bun run tsx prisma/seed.ts';
+  execSync(seedCommand, { cwd: backendDir, stdio: 'inherit' });
 }

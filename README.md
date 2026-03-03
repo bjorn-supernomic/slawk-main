@@ -30,3 +30,10 @@
 ## [Day 1](https://www.linkedin.com/posts/nathancavaglione_slack-charges-8usermonth-for-a-50-person-activity-7433209073036210176-JcWL?utm_source=share&utm_medium=member_desktop&rcm=ACoAABo_DiMBthZ8gqvy6PiOdSHUMuPt9XgMnfY)
 
 ![Day 1](images/day_1.jpeg)
+
+## Automated QA Agent
+
+This repo includes an autonomous QA pipeline that runs tests on a clean VM, opens GitHub issues for failing scenarios, and can auto-queue developer-agent runs.
+
+- Workflow: `.github/workflows/qa-agent.yml`
+- Guide: `docs/qa-agent.md`
